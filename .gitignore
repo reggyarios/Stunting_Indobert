@@ -3,12 +3,15 @@ node_modules/
 coverage/
 .DS_Store
 *.log
+__pycache__/
+*.py[cod]
 .env*
 !.env.example
 # data unggahan/hasil runtime (bisa berisi data pribadi balita)
 uploads/
 outputs/
 *.tsbuildinfo
+.venv-gpu/
 
 # data & model lokal (data pribadi anak, checkpoint besar)
 research/out/

@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from pipeline import NOTE_TEMPLATES, build_note, permenkes_reference_label  # noqa: E402
 
 OUT = Path(__file__).resolve().parent / "out"
-SALT = os.environ.get("ID_SALT", "skripsi-reyvo-2026")
+SALT = os.environ.get("ID_SALT") or os.urandom(16).hex()
 
 # Tanggal acuan pengukuran (median tanggal ukur tersirat per tahun-kecamatan, Tabel 3.9)
 TGL_ACUAN = {

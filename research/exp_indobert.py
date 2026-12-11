@@ -12,11 +12,13 @@ Jalankan: python research/exp_indobert.py [epochs]
 """
 from __future__ import annotations
 
+import argparse
 import json
 import random
 import sys
 import time
 from pathlib import Path
+from typing import Optional
 
 import numpy as np
 import pandas as pd
@@ -78,11 +80,22 @@ class CLSLinear(nn.Module):
         return self.fc(self.dropout(h))
 
 
-def main(epochs: int, rcnn_only: bool = False) -> None:
+def main(
+    epochs: int,
+    rcnn_only: bool = False,
+    exploration: bool = False,
+    resume_from: Optional[str] = None,
+    checkpoint_path: Optional[str] = None,
+    batch_size: int = 8
+) -> None:
     global CKPT
+    mode = "eksplorasi_100" if exploration and epochs == 100 else "reproduksi"
     tag = f"_e{epochs}" if rcnn_only else ""
     if rcnn_only:
-        CKPT = ROOT / "checkpoints" / f"indobert_rcnn_stunting{tag}.pt"
+        if mode == "eksplorasi_100":
+            CKPT = ROOT / "checkpoints" / "eksplorasi_100" / f"indobert_rcnn_stunting{tag}.pt"
+        else:
+            CKPT = ROOT / "checkpoints" / f"indobert_rcnn_stunting{tag}.pt"
     OUT.mkdir(parents=True, exist_ok=True)
     df = pd.concat([pd.read_excel(OUT / "data_bersih.xlsx", sheet_name=s) for s in ("2024", "2025")])
     texts, labels = df["Catatan_Pemeriksaan"].tolist(), df["Label_Acuan"].tolist()
@@ -99,12 +112,26 @@ def main(epochs: int, rcnn_only: bool = False) -> None:
     # 1) IndoBERT + RCNN (kode repo, tanpa perubahan hiperparameter baku kecuali epoch)
     seed_all(42)
     pipe = R.IndoBERTRCNNPipeline()
-    pipe.initialize_new_model()
+    if resume_from:
+        pipe.load_checkpoint(resume_from)
+        print(
+            f"Warm-starting from {resume_from}; optimizer state is not restored.",
+            flush=True
+        )
+    else:
+        pipe.initialize_new_model()
     n_par = sum(p.numel() for p in pipe.model.parameters())
     n_trn = sum(p.numel() for p in pipe.model.parameters() if p.requires_grad)
     t = time.time()
     hist = pipe.train(sp["train_texts"], sp["train_labels"], sp["val_texts"], sp["val_labels"],
-                      epochs=epochs, batch_size=8, lr=2e-5, checkpoint_save_path=str(CKPT))
+                      epochs=epochs, batch_size=batch_size, lr=2e-5,
+                      checkpoint_save_path=checkpoint_path or str(CKPT),
+                      early_stopping_patience=5 if mode == "eksplorasi_100" else None,
+                      seed=42, mode=mode,
+                      run_metadata={
+                          "warm_start_checkpoint": resume_from,
+                          "optimizer_state_restored": False if resume_from else None
+                      })
     secs = time.time() - t
     t = time.time()
     preds = pipe.predict(sp["test_texts"])
@@ -112,7 +139,9 @@ def main(epochs: int, rcnn_only: bool = False) -> None:
     y_pred = [p["label_key"] for p in preds]
     results.append(report("IndoBERT + RCNN", y_test, y_pred, secs,
                           {"history": hist, "params_total": n_par, "params_trainable": n_trn,
-                           "detik_inferensi_uji": round(infer, 1)}))
+                           "detik_inferensi_uji": round(infer, 1),
+                           "warm_start_checkpoint": resume_from,
+                           "optimizer_state_restored": False if resume_from else None}))
     pd.DataFrame({"teks": sp["test_texts"], "acuan": y_test, "prediksi": y_pred,
                   "confidence": [p["confidence"] for p in preds]}).to_csv(OUT / f"indobert_test_pred{tag}.csv", index=False)
     if rcnn_only:
@@ -145,4 +174,19 @@ def main(epochs: int, rcnn_only: bool = False) -> None:
 
 
 if __name__ == "__main__":
-    main(int(sys.argv[1]) if len(sys.argv) > 1 else 3, len(sys.argv) > 2 and sys.argv[2] == "rcnn")
+    parser = argparse.ArgumentParser(description="Train and evaluate IndoBERT-RCNN.")
+    parser.add_argument("epochs", nargs="?", type=int, default=3)
+    parser.add_argument("model_mode", nargs="?", default="")
+    parser.add_argument("experiment_mode", nargs="?", default="")
+    parser.add_argument("--resume-from")
+    parser.add_argument("--checkpoint")
+    parser.add_argument("--batch-size", type=int, default=8)
+    args = parser.parse_args()
+    main(
+        args.epochs,
+        args.model_mode == "rcnn",
+        args.experiment_mode == "explore",
+        args.resume_from,
+        args.checkpoint,
+        args.batch_size
+    )

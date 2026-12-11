@@ -162,6 +162,16 @@ def evaluate_classification(
     weighted_recall = float(sum(r * s for r, s in zip(recalls, supports)) / total_support)
     weighted_f1 = float(sum(f * s for f, s in zip(f1s, supports)) / total_support)
 
+    total = sum(sum(row) for row in cm)
+    diag = sum(cm[i][i] for i in range(n_c))
+    row_totals = [sum(row) for row in cm]
+    col_totals = [sum(cm[r][c] for r in range(n_c)) for c in range(n_c)]
+    numerator = total * diag - sum(row_totals[c] * col_totals[c] for c in range(n_c))
+    left = total * total - sum(row * row for row in row_totals)
+    right = total * total - sum(col * col for col in col_totals)
+    denominator = math.sqrt(left * right) if left > 0 and right > 0 else 0.0
+    mcc = float(numerator / denominator) if denominator > 0 else 0.0
+
     return {
         "status": "valid",
         "sample_count": num_samples,
@@ -178,6 +188,7 @@ def evaluate_classification(
             "recall": round(weighted_recall, 4),
             "f1_score": round(weighted_f1, 4)
         },
+        "mcc": round(mcc, 4),
         "per_class": per_class_metrics,
         "confusion_matrix": cm
     }

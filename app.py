@@ -663,7 +663,21 @@ def train_model():
             epochs=epochs,
             batch_size=batch_size,
             lr=lr,
-            checkpoint_save_path=str(DEFAULT_CHECKPOINT_PATH)
+            checkpoint_save_path=str(DEFAULT_CHECKPOINT_PATH),
+            seed=int(data.get("seed", 42)),
+            mode="reproduksi"
+        )
+
+        test_predictions = pipeline.predict(splits["test_texts"])
+        test_true = [
+            pipeline.id2label[int(label)] if int(label) in pipeline.id2label else str(label)
+            for label in splits["test_labels"]
+        ]
+        test_predicted = [p["label_key"] for p in test_predictions]
+        test_evaluation = evaluate_classification(
+            test_true,
+            test_predicted,
+            labels=list(DEFAULT_LABEL2ID.keys())
         )
 
         return jsonify({
@@ -672,7 +686,8 @@ def train_model():
             "checkpoint_path": str(DEFAULT_CHECKPOINT_PATH),
             "split_counts": splits["counts"],
             "split_stats": splits["stats"],
-            "history": history
+            "history": history,
+            "test_evaluation": test_evaluation
         })
 
     except Exception as e:

@@ -158,3 +158,18 @@ python research/finalize_model.py       # pilih checkpoint akhir
 python research/exp_final.py 6 5 0.5    # pipeline lengkap + evaluasi label klaster
 python research/blackbox.py             # uji black box (Flask :5000 + Next.js :3000)
 ```
+
+Untuk menyiapkan lingkungan PyTorch CUDA dan melanjutkan bobot checkpoint 3 epoch
+dengan 47 epoch tambahan di Windows/RTX (warm-start; state optimizer tidak
+dipulihkan), siapkan secara lokal file dataset dan checkpoint yang diabaikan Git,
+lalu jalankan dari root repo:
+
+```bash
+py research/run_gpu_training.py
+```
+
+Skrip membuat `.venv-gpu`, memasang PyTorch 2.11.0 CUDA 12.8 dan dependensi
+proyek, memverifikasi GPU, lalu mencetak loss train/validasi dan akurasi setiap
+epoch. Checkpoint diperbarui secara atomik tiap epoch. Jangan commit atau push
+dataset maupun checkpoint anak ke GitHub; pindahkan keduanya ke PC melalui media
+privat yang Anda kendalikan.

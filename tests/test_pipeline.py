@@ -95,6 +95,14 @@ class TestTrainingInputValidationAndSplits(unittest.TestCase):
         self.assertEqual(len(train_set.intersection(val_set)), 0)
         self.assertEqual(len(train_set.intersection(test_set)), 0)
 
+    def test_identical_text_with_conflicting_labels_is_rejected(self):
+        texts = [f"Catatan {i}" for i in range(12)]
+        texts[1] = texts[0]
+        labels = ["STUNTING"] * 6 + ["NORMAL"] * 6
+        labels[1] = "NORMAL"
+        with self.assertRaises(ValueError):
+            prepare_dataset_splits(texts, labels, self.label2id, seed=42)
+
 
 class TestIndoBERTRCNNContractAndMasking(unittest.TestCase):
     """Test model contract, attention-mask enforcement, and checkpoint loading."""

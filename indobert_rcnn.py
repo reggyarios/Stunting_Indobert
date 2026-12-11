@@ -22,6 +22,11 @@ import random
 from pathlib import Path
 from typing import List, Dict, Tuple, Optional, Any, Union
 
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
 logger = logging.getLogger("IndoBERT_RCNN")
 
 # Default study research taxonomy (Configurable to study operational definitions)
@@ -281,6 +286,14 @@ def prepare_dataset_splits(
             text_to_indices[clean_t] = []
         text_to_indices[clean_t].append(idx)
 
+    for clean_t, indices in text_to_indices.items():
+        group_labels = {int_labels[i] for i in indices}
+        if len(group_labels) > 1:
+            raise ValueError(
+                "Identical text must not have conflicting labels. "
+                "Resolve duplicate text records before splitting."
+            )
+
     # Stratify by class
     rng = random.Random(seed)
     class_groups: Dict[int, List[List[int]]] = {cid: [] for cid in label2id.values()}
@@ -326,6 +339,11 @@ def prepare_dataset_splits(
         logger.warning("Validation set is empty due to small class sizes. Reallocating samples.")
         if len(train_indices) > 2:
             val_indices.append(train_indices.pop())
+    if len(test_indices) == 0:
+        raise ValueError(
+            "The stratified split produced an empty test set. "
+            "Add sufficiently distributed samples before training."
+        )
 
     return {
         "train_texts": [texts[i] for i in train_indices],
@@ -391,7 +409,9 @@ class IndoBERTRCNNPipeline:
         save_path: str,
         best_val_metric: Optional[float] = None,
         history: Optional[Dict[str, Any]] = None,
-        split_stats: Optional[Dict[str, Any]] = None
+        split_stats: Optional[Dict[str, Any]] = None,
+        seed: Optional[int] = None,
+        training_config: Optional[Dict[str, Any]] = None
     ) -> None:
         """Save model weights, mappings, and full experiment metadata."""
         if not self.is_loaded or self.model is None:
@@ -411,9 +431,13 @@ class IndoBERTRCNNPipeline:
             "is_trained": True,
             "best_val_metric": best_val_metric,
             "history": history or {},
-            "split_stats": split_stats or {}
+            "split_stats": split_stats or {},
+            "seed": seed,
+            "training_config": training_config or {}
         }
-        torch.save(checkpoint_data, str(save_p))
+        temp_p = save_p.with_name(f"{save_p.name}.tmp")
+        torch.save(checkpoint_data, str(temp_p))
+        os.replace(temp_p, save_p)
         logger.info("Saved trained IndoBERT+RCNN checkpoint to %s", save_p)
 
     def load_checkpoint(self, checkpoint_path: str) -> None:
@@ -487,13 +511,25 @@ class IndoBERTRCNNPipeline:
         epochs: int = 3,
         batch_size: int = 8,
         lr: float = 2e-5,
-        checkpoint_save_path: Optional[str] = None
+        checkpoint_save_path: Optional[str] = None,
+        early_stopping_patience: Optional[int] = None,
+        seed: int = 42,
+        mode: str = "reproduksi",
+        run_metadata: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         """
         Train the IndoBERT + RCNN model with strict validation tracking and best-checkpoint selection.
         """
         if not HAS_TORCH or not HAS_TRANSFORMERS:
             raise ImportError("PyTorch and Transformers are required for training.")
+
+        random.seed(seed)
+        if HAS_TORCH:
+            torch.manual_seed(seed)
+            if torch.cuda.is_available():
+                torch.cuda.manual_seed_all(seed)
+        if np is not None:
+            np.random.seed(seed)
 
         if self.model is None or self.tokenizer is None:
             self.initialize_new_model()
@@ -531,12 +567,18 @@ class IndoBERTRCNNPipeline:
             "epochs": [],
             "train_loss": [],
             "val_loss": [],
-            "val_accuracy": []
+            "val_accuracy": [],
+            "mode": mode,
+            "seed": seed,
+            "best_epoch": None,
+            "stop_reason": "max_epochs"
         }
 
         best_val_loss = float("inf")
         best_state_dict = None
         best_epoch = 1
+        bad_epochs = 0
+        stop_reason = "max_epochs"
 
         for epoch in range(epochs):
             self.model.train()
@@ -571,14 +613,53 @@ class IndoBERTRCNNPipeline:
                     best_val_loss = val_loss
                     best_epoch = epoch + 1
                     best_state_dict = {k: v.cpu().clone() for k, v in self.model.state_dict().items()}
+                    bad_epochs = 0
+                elif early_stopping_patience is not None:
+                    bad_epochs += 1
+                    if bad_epochs >= early_stopping_patience:
+                        stop_reason = f"early_stopping_patience_{early_stopping_patience}"
+                        logger.info(
+                            "Stopping after epoch %d: validation loss did not improve for %d epochs",
+                            epoch + 1, early_stopping_patience
+                        )
                 logger.info(
                     "Epoch %d/%d - Train Loss: %.4f - Val Loss: %.4f - Val Acc: %.4f",
                     epoch + 1, epochs, avg_train_loss, val_loss, acc
+                )
+                progress = (
+                    f"Epoch {epoch + 1}/{epochs} | train_loss={avg_train_loss:.4f} "
+                    f"| val_loss={val_loss:.4f} | val_accuracy={acc:.4f} "
+                    f"| best_epoch={best_epoch}"
                 )
             else:
                 history["val_loss"].append(None)
                 history["val_accuracy"].append(None)
                 logger.info("Epoch %d/%d - Train Loss: %.4f", epoch + 1, epochs, avg_train_loss)
+                progress = f"Epoch {epoch + 1}/{epochs} | train_loss={avg_train_loss:.4f}"
+            print(progress, flush=True)
+
+            history["best_epoch"] = best_epoch
+            history["stop_reason"] = stop_reason
+            if checkpoint_save_path:
+                self.is_trained = True
+                self.save_checkpoint(
+                    checkpoint_save_path,
+                    best_val_metric=round(best_val_loss, 4) if best_val_loss != float("inf") else None,
+                    history=history,
+                    split_stats={"best_epoch": best_epoch, "stop_reason": stop_reason},
+                    seed=seed,
+                    training_config={
+                        "mode": mode,
+                        "epochs_requested": epochs,
+                        "batch_size": batch_size,
+                        "learning_rate": lr,
+                        "weight_decay": 0.01,
+                        "early_stopping_patience": early_stopping_patience,
+                        **(run_metadata or {})
+                    }
+                )
+            if stop_reason != "max_epochs":
+                break
 
         # Restore best model weights
         if best_state_dict is not None:
@@ -586,13 +667,25 @@ class IndoBERTRCNNPipeline:
 
         self.model.eval()
         self.is_trained = True
+        history["best_epoch"] = best_epoch
+        history["stop_reason"] = stop_reason
 
         if checkpoint_save_path:
             self.save_checkpoint(
                 checkpoint_save_path,
                 best_val_metric=round(best_val_loss, 4) if best_val_loss != float("inf") else None,
                 history=history,
-                split_stats={"best_epoch": best_epoch}
+                split_stats={"best_epoch": best_epoch, "stop_reason": stop_reason},
+                seed=seed,
+                training_config={
+                    "mode": mode,
+                    "epochs_requested": epochs,
+                    "batch_size": batch_size,
+                    "learning_rate": lr,
+                    "weight_decay": 0.01,
+                    "early_stopping_patience": early_stopping_patience,
+                    **(run_metadata or {})
+                }
             )
 
         return history
