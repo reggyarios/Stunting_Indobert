@@ -34,6 +34,15 @@ def _euclidean_dist(p1: Union[List[float], Any], p2: Union[List[float], Any]) ->
     return math.sqrt(sum((float(a) - float(b)) ** 2 for a, b in zip(p1, p2)))
 
 
+def _quantile(sorted_values: List[float], q: float) -> float:
+    """Linearly interpolated quantile for an already-sorted non-empty sequence."""
+    position = (len(sorted_values) - 1) * q
+    lower = int(position)
+    upper = min(lower + 1, len(sorted_values) - 1)
+    fraction = position - lower
+    return sorted_values[lower] + fraction * (sorted_values[upper] - sorted_values[lower])
+
+
 class CUREClusterer:
     """
     Standard CURE (Clustering Using Representatives) Clustering Algorithm.
@@ -47,13 +56,16 @@ class CUREClusterer:
     shrink_factor : float, default=0.3
         Shrinkage parameter (alpha) between 0 and 1. Representative points
         are shrunk towards the cluster centroid: p' = p + alpha * (centroid - p).
+    scaling_method : str, default="standard"
+        Feature scaling: population z-score ("standard") or median/IQR ("robust").
     """
 
     def __init__(
         self,
         n_clusters: int = 4,
         n_representatives: int = 5,
-        shrink_factor: float = 0.3
+        shrink_factor: float = 0.3,
+        scaling_method: str = "standard"
     ) -> None:
         if n_clusters < 1:
             raise ValueError(f"n_clusters must be >= 1, got {n_clusters}")
@@ -61,10 +73,15 @@ class CUREClusterer:
             raise ValueError(f"n_representatives must be >= 1, got {n_representatives}")
         if not (0.0 <= shrink_factor <= 1.0):
             raise ValueError(f"shrink_factor must be between 0.0 and 1.0, got {shrink_factor}")
+        if scaling_method not in {"standard", "robust"}:
+            raise ValueError(
+                f"scaling_method must be 'standard' or 'robust', got {scaling_method!r}"
+            )
 
         self.n_clusters = int(n_clusters)
         self.n_representatives = int(n_representatives)
         self.shrink_factor = float(shrink_factor)
+        self.scaling_method = scaling_method
 
         # Fitted attributes
         self.labels_: Optional[Union[List[int], Any]] = None
@@ -73,6 +90,8 @@ class CUREClusterer:
         self.cluster_sizes_: List[int] = []
         self.feature_means_: Optional[List[float]] = None
         self.feature_stds_: Optional[List[float]] = None
+        self.feature_centers_: Optional[List[float]] = None
+        self.feature_scales_: Optional[List[float]] = None
         self.X_scaled_: Optional[List[List[float]]] = None
         self.is_fitted: bool = False
 
@@ -206,7 +225,7 @@ class CUREClusterer:
         """
         rows, N, D = self._validate_and_clean_input(X)
 
-        # Compute means and standard deviations for standardized feature space
+        # Retain standard statistics for existing callers and diagnostics.
         means = [0.0] * D
         for r in rows:
             for j in range(D):
@@ -225,9 +244,21 @@ class CUREClusterer:
         self.feature_means_ = means
         self.feature_stds_ = stds
 
-        # Scale features
+        if self.scaling_method == "robust":
+            columns = [sorted(r[j] for r in rows) for j in range(D)]
+            centers = [_quantile(column, 0.5) for column in columns]
+            scales = [
+                _quantile(column, 0.75) - _quantile(column, 0.25)
+                for column in columns
+            ]
+            scales = [scale if scale > 1e-7 else 1.0 for scale in scales]
+        else:
+            centers, scales = means, stds
+
+        self.feature_centers_ = centers
+        self.feature_scales_ = scales
         scaled = [
-            [(r[j] - means[j]) / stds[j] for j in range(D)]
+            [(r[j] - centers[j]) / scales[j] for j in range(D)]
             for r in rows
         ]
         self.X_scaled_ = scaled
@@ -347,20 +378,27 @@ class CUREClusterer:
 
     def transform(self, X: Any) -> Any:
         """
-        Transform X into the standardized feature space learned during fit.
+        Transform X into the scaled feature space learned during fit.
         Ensures consistent feature representation between clustering and evaluation.
         """
-        if not self.is_fitted or self.feature_means_ is None or self.feature_stds_ is None:
+        if (
+            not self.is_fitted
+            or self.feature_centers_ is None
+            or self.feature_scales_ is None
+        ):
             raise RuntimeError("CUREClusterer must be fitted before transform.")
 
         rows, M, D = self._validate_and_clean_input(X)
-        if D != len(self.feature_means_):
+        if D != len(self.feature_centers_):
             raise ValueError(
-                f"Feature dimension mismatch: expected {len(self.feature_means_)}, got {D}."
+                f"Feature dimension mismatch: expected {len(self.feature_centers_)}, got {D}."
             )
 
         scaled = [
-            [(rows[i][j] - self.feature_means_[j]) / self.feature_stds_[j] for j in range(D)]
+            [
+                (rows[i][j] - self.feature_centers_[j]) / self.feature_scales_[j]
+                for j in range(D)
+            ]
             for i in range(M)
         ]
         return np.array(scaled) if HAS_NUMPY else scaled

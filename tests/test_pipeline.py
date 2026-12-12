@@ -190,6 +190,18 @@ class TestCUREClusteringAndValidation(unittest.TestCase):
         transformed = cure.transform([[0.0, 0.0]])
         self.assertEqual(len(transformed), 1)
 
+    def test_cure_robust_scaling_uses_median_and_iqr_for_transform(self):
+        cure = CUREClusterer(n_clusters=2, scaling_method="robust")
+        cure.fit([[0.0], [1.0], [2.0], [3.0], [1000.0]])
+
+        self.assertEqual(cure.feature_centers_, [2.0])
+        self.assertEqual(cure.feature_scales_, [2.0])
+        self.assertAlmostEqual(float(cure.transform([[3.0]])[0][0]), 0.5)
+
+    def test_cure_rejects_unknown_scaling_method(self):
+        with self.assertRaises(ValueError):
+            CUREClusterer(scaling_method="unknown")
+
     def test_cure_rejects_nan_and_inf(self):
         """CURE must reject NaN or infinite inputs rather than silently replacing with 0 or 5."""
         invalid_X = [[1.0, float("nan")], [2.0, 3.0]]

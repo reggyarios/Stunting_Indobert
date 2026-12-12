@@ -150,6 +150,7 @@ Data e-PPGBM bersifat pribadi: **jangan di-commit** (`*.xlsx`, `research/out/`, 
 ```bash
 python research/prepare_data.py "BY NAME BY ADDRESS 2023-2025.xlsx"   # 27.934 rekam bersih + catatan naratif + label acuan 7 kelas
 python research/exp_cure.py 14          # grid CURE (k 2-7, c 5/10, alpha 0,1-0,7) + K-Means, per lembar
+python research/exp_cure_preprocessing.py  # bandingkan fitur/scaler, 3 seed; simpan ringkasan di research/out/cure_preprocessing.csv
 python research/exp_cure_detail.py      # profil konfigurasi kandidat
 python research/exp_time.py             # waktu tahap hierarkis vs ukuran sampel
 python research/exp_indobert.py 3       # IndoBERT-RCNN, TF-IDF+LR, ablasi [CLS] (3 epoch)
